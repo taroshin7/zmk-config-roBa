@@ -26,6 +26,18 @@ if ($Side -in @('L','both')) { $targets += @{ shield='roBa_L'; dir='build\left';
 
 New-Item -ItemType Directory -Force -Path "$root\out" | Out-Null
 $results = @()
+# 作業場を動かした後に残った build\ は CMakeCache が旧パスを指し、-p でも失敗する → 場所が違えば消す
+foreach ($t in $targets) {
+    $cache = Join-Path $ws "$($t.dir)\CMakeCache.txt"
+    if (Test-Path $cache) {
+        $home_ = (Select-String -Path $cache -Pattern '^CMAKE_HOME_DIRECTORY.*=(.*)$' | Select-Object -First 1).Matches[0].Groups[1].Value
+        $wsSlash = $ws -replace '\\','/'
+        if ($home_ -and -not $home_.StartsWith($wsSlash, 'OrdinalIgnoreCase')) {
+            Write-Host "古い build を消す（$home_ → $wsSlash）" -ForegroundColor Yellow
+            Remove-Item -Recurse -Force (Join-Path $ws $t.dir)
+        }
+    }
+}
 foreach ($t in $targets) {
     $t0 = Get-Date
     $args = @('build', '-s', 'zmk/app', '-d', $t.dir, '-b', 'seeeduino_xiao_ble')
