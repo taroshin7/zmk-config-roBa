@@ -34,6 +34,27 @@ def count_gaps(samples, th_ms, pre_ms=300.0):
         return None
     return (t_last - t_first, moves, gaps)
 
+def interval_stats(samples):
+    """位置が変わった時刻どうしの間隔（ms）の分布と、1 秒の窓での最大の変化回数を出す。
+    間隔の最頻値 ≒ BLE の接続間隔（7.5 / 15ms）。1 秒の最大 ≒ 届けられる上限（報告の作る数がこれを超えると溜まって滑る）。"""
+    last = None; times = []
+    for t, p in samples:
+        if last is not None and p != last:
+            times.append(t)
+        last = p
+    if len(times) < 2:
+        return None
+    iv = [(b - a) * 1000 for a, b in zip(times, times[1:])]
+    bins = {}
+    for v in iv:
+        k = int(round(v)); bins[k] = bins.get(k, 0) + 1
+    top = sorted(bins.items(), key=lambda kv: -kv[1])[:5]
+    peak = 0; j = 0
+    for i in range(len(times)):
+        while times[i] - times[j] > 1.0: j += 1
+        peak = max(peak, i - j + 1)
+    return (top, peak, len(iv))
+
 def selftest():
     # (1) 20ms 刻みで 3 秒、x が 1 ずつ動く列
     good = [(0.0, (0, 0))] + [(0.02 * i, (i, 0)) for i in range(1, 151)]
@@ -49,6 +70,10 @@ def selftest():
     ok1 = r1 is not None and len(r1[2]) == 0
     ok2 = r2 is not None and len(r2[2]) == 1 and abs(r2[2][0][0] - 300) < 25 and r2[2][0][2] == 15  # 直前 300ms に 20ms 刻みで 15 回
     ok3 = r1 == r3
+    st = interval_stats(good)   # 20ms 刻みなので最頻 20ms・1 秒の最大 50 回（または 51）
+    ok4 = st is not None and st[0][0][0] == 20 and 50 <= st[1] <= 51
+    print(f"検算 (4) 間隔の分布: 最頻 {st[0][0][0] if st else '-'}ms・1 秒の最大 {st[1] if st else '-'} 回 → {'PASS' if ok4 else 'FAIL'}")
+    ok1 = ok1 and ok4
     print(f"検算 (1) 良い列: 穴 {len(r1[2]) if r1 else '-'} → {'PASS' if ok1 else 'FAIL'}")
     print(f"検算 (2) 300ms の穴 1 つ: 穴 {len(r2[2]) if r2 else '-'}（{r2[2][0][0]:.0f}ms）→ {'PASS' if ok2 else 'FAIL'}" if r2 and r2[2] else f"検算 (2) 穴を拾えなかった → FAIL")
     print(f"検算 (3) 同じ列を 2 回: {'差 0 → PASS' if ok3 else 'FAIL'}")
@@ -91,6 +116,9 @@ if r is None:
     print("VERDICT: 未確認（カーソルが一度も動かなかった）"); sys.exit(2)
 span, moves, gaps = r
 print(f"読んだ回数 {len(samples)}・動いた区間 {span:.1f} 秒・位置の変化 {moves} 回（約 {moves/span if span else 0:.0f} 回/秒）")
+st = interval_stats(samples)
+if st:
+    print("更新の間隔の最頻（ms: 回数）: " + "・".join(f"{k}ms: {n}" for k, n in st[0]) + f"   1 秒の最大の更新 {st[1]} 回（これが届けられる上限の目安）")
 print(f"穴（> {th_ms:.0f}ms）: {len(gaps)} 個   （直前 300ms の変化回数: 平均の速さなら約 {moves/span*0.3 if span else 0:.0f} 回。それより多ければ速く動いていて止まった = 報告の穴の疑い）")
 for g, at, pre in gaps[:20]:
     print(f"  {g:6.0f}ms  （動き始めから {at:5.1f} 秒・直前 300ms の変化 {pre:3d} 回）")
