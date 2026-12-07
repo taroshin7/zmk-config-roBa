@@ -14,10 +14,12 @@
 #   人の手が実際に止まった時も穴になるので、「転がし続けたのに穴が出た」を見る。
 import ctypes, sys, time
 
-def count_gaps(samples, th_ms):
+def count_gaps(samples, th_ms, pre_ms=300.0):
     """samples = [(時刻 s, (x, y)), ...] を順に見て、位置が変わった時刻の列から穴を数える。
-    返り = (動いた区間の秒, 位置の変化の回数, [(穴 ms, 動き始めからの秒), ...])。動きが無ければ None。"""
-    last = None; t_first = None; t_last = None; moves = 0; gaps = []
+    返り = (動いた区間の秒, 位置の変化の回数, [(穴 ms, 動き始めからの秒, 直前 pre_ms の変化回数), ...])。動きが無ければ None。
+    直前の変化回数 = 穴の前 pre_ms の間に位置が変わった回数。多い（速く動いていた）のに止まった穴は報告の穴の疑い、
+    少ない（既に遅くなっていた）穴は手の減速の疑い。"""
+    last = None; t_first = None; t_last = None; moves = 0; gaps = []; move_times = []
     for t, p in samples:
         if last is None:
             last = p; continue
@@ -25,8 +27,9 @@ def count_gaps(samples, th_ms):
             if t_first is None:
                 t_first = t
             elif (t - t_last) * 1000 > th_ms:
-                gaps.append(((t - t_last) * 1000, t - t_first))
-            t_last = t; last = p; moves += 1
+                pre = sum(1 for mt in move_times if t_last - pre_ms / 1000 <= mt < t_last)
+                gaps.append(((t - t_last) * 1000, t - t_first, pre))
+            t_last = t; last = p; moves += 1; move_times.append(t)
     if t_first is None:
         return None
     return (t_last - t_first, moves, gaps)
@@ -44,7 +47,7 @@ def selftest():
     r2 = count_gaps(bad, 100)
     r3 = count_gaps(good, 100)
     ok1 = r1 is not None and len(r1[2]) == 0
-    ok2 = r2 is not None and len(r2[2]) == 1 and abs(r2[2][0][0] - 300) < 25
+    ok2 = r2 is not None and len(r2[2]) == 1 and abs(r2[2][0][0] - 300) < 25 and r2[2][0][2] == 15  # 直前 300ms に 20ms 刻みで 15 回
     ok3 = r1 == r3
     print(f"検算 (1) 良い列: 穴 {len(r1[2]) if r1 else '-'} → {'PASS' if ok1 else 'FAIL'}")
     print(f"検算 (2) 300ms の穴 1 つ: 穴 {len(r2[2]) if r2 else '-'}（{r2[2][0][0]:.0f}ms）→ {'PASS' if ok2 else 'FAIL'}" if r2 and r2[2] else f"検算 (2) 穴を拾えなかった → FAIL")
@@ -73,14 +76,24 @@ while time.perf_counter() < t_end:
     samples.append((time.perf_counter(), pos()))
     time.sleep(0.001)
 
+# 時刻列を残す（後で別のしきいや別の読み方で見直せるように）
+import os
+os.makedirs("out", exist_ok=True)
+csv_path = os.path.join("out", f"stall_samples_{time.strftime('%Y%m%d_%H%M%S')}.csv")
+with open(csv_path, "w", encoding="utf-8") as f:
+    f.write("t_s,x,y\n")
+    for t, (x, y) in samples:
+        f.write(f"{t - samples[0][0]:.4f},{x},{y}\n")
+print(f"時刻列: {csv_path}")
+
 r = count_gaps(samples, th_ms)
 if r is None:
     print("VERDICT: 未確認（カーソルが一度も動かなかった）"); sys.exit(2)
 span, moves, gaps = r
 print(f"読んだ回数 {len(samples)}・動いた区間 {span:.1f} 秒・位置の変化 {moves} 回（約 {moves/span if span else 0:.0f} 回/秒）")
-print(f"穴（> {th_ms:.0f}ms）: {len(gaps)} 個")
-for g, at in gaps[:20]:
-    print(f"  {g:6.0f}ms  （動き始めから {at:5.1f} 秒）")
+print(f"穴（> {th_ms:.0f}ms）: {len(gaps)} 個   （直前 300ms の変化回数: 平均の速さなら約 {moves/span*0.3 if span else 0:.0f} 回。それより多ければ速く動いていて止まった = 報告の穴の疑い）")
+for g, at, pre in gaps[:20]:
+    print(f"  {g:6.0f}ms  （動き始めから {at:5.1f} 秒・直前 300ms の変化 {pre:3d} 回）")
 if len(gaps) > 20: print(f"  …ほか {len(gaps)-20} 個")
 ok = len(gaps) == 0 and span >= secs * 0.5
 print("VERDICT:", "PASS（穴 0）" if ok else ("FAIL" if gaps else "未確認（転がした時間が短い）"))
