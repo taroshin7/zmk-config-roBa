@@ -1,45 +1,83 @@
 # カーソルの「止まり」を数える物差し（トラックボールのカクつきの確かめ）
 # 使い方: python -X utf8 -I cursor_stall_probe.py [秒=15] [穴のしきい ms=100]
+#         python -X utf8 -I cursor_stall_probe.py selftest   （検算だけ）
 #   流したら、トラックボールを「ゆっくり・途切れず」転がし続ける。
 # 見る物: カーソルが動いている区間（最初の動きから最後の動きまで）の中で、
 #   位置が変わらない時間が しきい ms を超えた「穴」の数と長さ。
 # 合格の条件（先に決める）: 転がし続けている間の穴（> 100ms）が 0。
+# 合否の数: 穴の個数（0 で合）と、いちばん長い穴の ms（最大。中央値は使わない）。動いた区間が測った秒の半分未満なら未確認。
 #   ソフト 125Hz の旧ファームは、ゆっくり転がすと 128ms 超の穴が出る作りだった。
+# 検算: selftest で合成の時刻列に当てる。(1) 20ms 刻みで 3 秒動く列 → 穴 0 = PASS
+#   (2) 同じ列の 1.0 秒の所に 300ms の穴を 1 つ入れた列 → 穴 1 個・長さ 300ms = FAIL
+#   (3) 同じ列を 2 回当てて差 0。selftest が全部通らない限り本番の数を使わない（2026-12-07 に流して 3 つとも通った）。
 # 限界: 画面のカーソル位置を 1ms ごとに読むだけなので、OS の描画の都合で 20ms 程度のぶれはある。
 #   人の手が実際に止まった時も穴になるので、「転がし続けたのに穴が出た」を見る。
 import ctypes, sys, time
-from ctypes import wintypes
+
+def count_gaps(samples, th_ms):
+    """samples = [(時刻 s, (x, y)), ...] を順に見て、位置が変わった時刻の列から穴を数える。
+    返り = (動いた区間の秒, 位置の変化の回数, [(穴 ms, 動き始めからの秒), ...])。動きが無ければ None。"""
+    last = None; t_first = None; t_last = None; moves = 0; gaps = []
+    for t, p in samples:
+        if last is None:
+            last = p; continue
+        if p != last:
+            if t_first is None:
+                t_first = t
+            elif (t - t_last) * 1000 > th_ms:
+                gaps.append(((t - t_last) * 1000, t - t_first))
+            t_last = t; last = p; moves += 1
+    if t_first is None:
+        return None
+    return (t_last - t_first, moves, gaps)
+
+def selftest():
+    # (1) 20ms 刻みで 3 秒、x が 1 ずつ動く列
+    good = [(0.0, (0, 0))] + [(0.02 * i, (i, 0)) for i in range(1, 151)]
+    r1 = count_gaps(good, 100)
+    # (2) 1.0 秒の所から 300ms 位置が変わらない列
+    bad = []
+    for t, p in good:
+        if t <= 1.0: bad.append((t, p))
+        elif t <= 1.3: bad.append((t, (50, 0)))        # 1.0 秒の位置 (50,0) のまま止まる
+        else: bad.append((t, p))
+    r2 = count_gaps(bad, 100)
+    r3 = count_gaps(good, 100)
+    ok1 = r1 is not None and len(r1[2]) == 0
+    ok2 = r2 is not None and len(r2[2]) == 1 and abs(r2[2][0][0] - 300) < 25
+    ok3 = r1 == r3
+    print(f"検算 (1) 良い列: 穴 {len(r1[2]) if r1 else '-'} → {'PASS' if ok1 else 'FAIL'}")
+    print(f"検算 (2) 300ms の穴 1 つ: 穴 {len(r2[2]) if r2 else '-'}（{r2[2][0][0]:.0f}ms）→ {'PASS' if ok2 else 'FAIL'}" if r2 and r2[2] else f"検算 (2) 穴を拾えなかった → FAIL")
+    print(f"検算 (3) 同じ列を 2 回: {'差 0 → PASS' if ok3 else 'FAIL'}")
+    print("SELFTEST:", "PASS" if (ok1 and ok2 and ok3) else "FAIL")
+    return ok1 and ok2 and ok3
+
+if len(sys.argv) > 1 and sys.argv[1] == "selftest":
+    sys.exit(0 if selftest() else 1)
 
 class POINT(ctypes.Structure):
     _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-
 user32 = ctypes.windll.user32
 def pos():
     p = POINT(); user32.GetCursorPos(ctypes.byref(p)); return (p.x, p.y)
 
 secs = float(sys.argv[1]) if len(sys.argv) > 1 else 15.0
 th_ms = float(sys.argv[2]) if len(sys.argv) > 2 else 100.0
+if not selftest():
+    print("VERDICT: 未確認（検算が通らないので本番を流さない）"); sys.exit(2)
 
 print(f"{secs:.0f} 秒間、トラックボールをゆっくり途切れず転がしてください（穴のしきい {th_ms:.0f}ms）")
+samples = []
 t_end = time.perf_counter() + secs
-last = pos(); t_last_move = None; t_first_move = None
-gaps = []          # (穴の長さ ms, 起きた時刻 s)
-moves = 0
 while time.perf_counter() < t_end:
-    now = time.perf_counter()
-    p = pos()
-    if p != last:
-        if t_first_move is None:
-            t_first_move = now
-        elif (now - t_last_move) * 1000 > th_ms:
-            gaps.append(((now - t_last_move) * 1000, now - t_first_move))
-        t_last_move = now; last = p; moves += 1
+    samples.append((time.perf_counter(), pos()))
     time.sleep(0.001)
 
-if t_first_move is None:
+r = count_gaps(samples, th_ms)
+if r is None:
     print("VERDICT: 未確認（カーソルが一度も動かなかった）"); sys.exit(2)
-span = t_last_move - t_first_move
-print(f"動いた区間 {span:.1f} 秒・位置の変化 {moves} 回（約 {moves/span if span else 0:.0f} 回/秒）")
+span, moves, gaps = r
+print(f"読んだ回数 {len(samples)}・動いた区間 {span:.1f} 秒・位置の変化 {moves} 回（約 {moves/span if span else 0:.0f} 回/秒）")
 print(f"穴（> {th_ms:.0f}ms）: {len(gaps)} 個")
 for g, at in gaps[:20]:
     print(f"  {g:6.0f}ms  （動き始めから {at:5.1f} 秒）")
